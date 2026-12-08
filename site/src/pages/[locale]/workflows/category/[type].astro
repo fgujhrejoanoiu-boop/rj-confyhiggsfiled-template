@@ -1,0 +1,169 @@
+---
+/**
+ * Localized category page (on-demand rendered)
+ * Serves pages like /zh/workflows/category/image/, /ja/workflows/category/video/, etc.
+ */
+export const prerender = false;
+
+import { getCollection } from 'astro:content';
+import BaseLayout from '../../../../layouts/BaseLayout.astro';
+import HubNavbar from '../../../../components/hub/HubNavbar.astro';
+import SiteFooter from '../../../../components/hub/SiteFooter.astro';
+import WorkflowGrid from '../../../../components/hub/WorkflowGrid.vue';
+import BackButton from '../../../../components/BackButton.astro';
+import { LOCALES, DEFAULT_LOCALE, type Locale } from '../../../../i18n/config';
+import { t } from '../../../../i18n/ui';
+import { localizeUrl } from '../../../../i18n/utils';
+import { absoluteUrl } from '../../../../config/site';
+import { categoryPath } from '../../../../lib/routes';
+import { badgeVariants } from '../../../../components/ui/badge';
+import { loadSerializedTemplates, type MediaType } from '../../../../lib/hub-api';
+import { buildToolbarLabels } from '../../../../lib/toolbar';
+import { serializeJsonLdForScript, buildWorkflowBreadcrumb } from '../../../../lib/structured-data';
+import { listingIndexing } from '../../../../lib/i18n/listing-indexing';
+import { localizeCards } from '../../../../lib/i18n/localize-cards';
+
+const validTypes: MediaType[] = ['image', 'video', 'audio', '3d'];
+
+const categoryTranslationKeys: Record<MediaType, string> = {
+  image: 'category.image',
+  video: 'category.video',
+  audio: 'category.audio',
+  '3d': 'category.3d',
+};
+
+const { locale, type } = Astro.params;
+
+if (Astro.url.pathname.endsWith('.json') || Astro.url.pathname.endsWith('.json/')) {
+  return new Response(null, {
+    status: 404,
+    statusText: 'Not Found',
+  });
+}
+
+// Validate locale
+if (!locale || !LOCALES.includes(locale as Locale) || locale === DEFAULT_LOCALE) {
+  return Astro.redirect(`/workflows/category/${type || ''}/`);
+}
+
+// Validate type
+if (!type || !validTypes.includes(type as MediaType)) {
+  return new Response(null, {
+    status: 404,
+    statusText: 'Not Found',
+  });
+}
+
+const typedLocale = locale as Locale;
+const mediaType = type as MediaType;
+
+const categoryName = t(categoryTranslationKeys[mediaType], typedLocale);
+const title = t('category.metaTitle', typedLocale)
+  .replace('{category}', categoryName)
+  .replace('{site}', t('meta.title', typedLocale));
+const description = t('meta.description', typedLocale);
+
+// Cards come from the hub index, which is English only. Resolve the same text
+// the detail page will show, so a localized listing is not a translated page
+// sitting above a grid of English cards.
+const allSerialized = localizeCards(
+  await loadSerializedTemplates(() => getCollection('templates')),
+  typedLocale
+);
+const templates = allSerialized.filter((tmpl) => tmpl.mediaType === mediaType);
+
+if (templates.length === 0) {
+  return new Response(null, {
+    status: 404,
+    statusText: 'Not Found',
+  });
+}
+
+Astro.response.headers.set('CDN-Cache-Control', 'public, max-age=60, stale-while-revalidate=600');
+
+const basePath = categoryPath(mediaType);
+// Gated until this locale completes native review — see listing-indexing.
+const indexing = listingIndexing(basePath, typedLocale);
+const canonicalUrl = absoluteUrl(indexing.canonicalPath);
+
+const structuredData = {
+  '@context': 'https://schema.org',
+  '@type': 'CollectionPage',
+  name: categoryName,
+  description: description,
+  url: canonicalUrl,
+  inLanguage: locale,
+};
+
+const breadcrumbStructuredData = buildWorkflowBreadcrumb(typedLocale, { name: categoryName });
+
+// templates are already SerializedTemplate[] with profile data
+const serialized = templates;
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  canonicalUrl={canonicalUrl}
+  ogImage="/brand/og-default-v3.png"
+  structuredData={structuredData}
+  locale={typedLocale}
+  hreflangBasePath={basePath}
+  hreflangLocales={indexing.hreflangLocales}
+  noindex={indexing.noindex}
+  theme="dark"
+  hideDefaultFooter
+>
+  <HubNavbar />
+  <div class="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-16 py-12">
+    <!-- Back -->
+    <nav class="mb-8">
+      <BackButton locale={typedLocale} />
+    </nav>
+
+    <!-- Header -->
+    <div class="mb-12">
+      <span class={badgeVariants({ variant: 'hub-pill' })}>Category</span>
+      <h1 class="text-3xl font-bold text-content mt-3">
+        {categoryName}
+      </h1>
+      <p class="text-hub-muted text-base mt-2">
+        {templates.length} workflows
+      </p>
+    </div>
+
+    <!-- Interactive Grid -->
+    {
+      templates.length > 0 ? (
+        <WorkflowGrid
+          client:load
+          templates={serialized}
+          locale={typedLocale}
+          toolbarLabels={buildToolbarLabels(typedLocale)}
+          gridClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+        />
+      ) : (
+        <div class="text-center py-16">
+          <p class="text-hub-muted text-lg">No templates found in this category yet.</p>
+          <a
+            href={localizeUrl('/workflows/', typedLocale)}
+            data-astro-prefetch
+            class="mt-4 inline-block text-brand hover:text-brand/80 font-medium"
+          >
+            {t('nav.templates', typedLocale)} →
+          </a>
+        </div>
+      )
+    }
+  </div>
+
+  <script
+    is:inline
+    type="application/ld+json"
+    set:html={serializeJsonLdForScript(breadcrumbStructuredData)}
+  />
+
+  <Fragment slot="footer">
+    <SiteFooter />
+  </Fragment>
+</BaseLayout>

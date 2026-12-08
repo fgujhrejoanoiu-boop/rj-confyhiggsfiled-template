@@ -1,0 +1,469 @@
+---
+import ThumbnailDisplay from '../ThumbnailDisplay.astro';
+import Breadcrumbs from './Breadcrumbs.astro';
+import SidebarSection from './SidebarSection.astro';
+import ApiPayloadSection from './ApiPayloadSection.astro';
+import CollapsibleBadgeList from './CollapsibleBadgeList.vue';
+import FaqAccordion from '../shared/FaqAccordion.vue';
+import ExpandableText from '../shared/ExpandableText.vue';
+import type { Locale } from '../../i18n/config';
+import { t } from '../../i18n/ui';
+import { localizeUrl } from '../../i18n/utils';
+import { getCloudCtaUrl, getWorkflowDownloadUrl } from '../../lib/urls';
+import { formatRelativeDate } from '../../lib/relative-date';
+import { slugify } from '../../lib/slugify';
+import { creatorPath } from '../../lib/routes';
+import { tagSlug, tagDisplayName } from '../../lib/tag-aliases';
+import { isBillableWorkflow } from '../../lib/partner-nodes';
+import { getProfileCache, type MediaType, type ThumbnailVariant } from '../../lib/hub-api';
+import { isVideoFile } from '../../lib/media-utils';
+import { featureFlags } from '../../config/featureFlags';
+import { buttonVariants } from '../ui/button';
+import { cn } from '../../lib/utils';
+import { eyebrow } from '../workflow-pages/landing-styles';
+
+interface Props {
+  template: {
+    data: {
+      name: string;
+      shareId?: string;
+      title?: string;
+      description: string;
+      extendedDescription?: string;
+      mediaType: MediaType;
+      mediaSubtype?: string;
+      thumbnailVariant?: ThumbnailVariant;
+      thumbnails?: string[];
+      detailImages?: string[];
+      includeOnDistributions?: string[];
+      tags?: string[];
+      models?: string[];
+      username?: string;
+      date?: string;
+      faqItems?: { question: string; answer: string }[];
+    };
+  };
+  locale: Locale;
+}
+
+const { template, locale } = Astro.props;
+const { data } = template;
+
+const profiles = await getProfileCache();
+const profile = data.username ? profiles.get(data.username) : null;
+const authorName = profile?.display_name || data.username || 'ComfyUI';
+const authorAvatarUrl = profile?.avatar_url || null;
+const authorProfileUrl = data.username ? creatorPath(data.username, locale) : null;
+// Render the author block as a link when the creator has a profile page, so the
+// avatar and name share one hover target (see `.author-link` in global.css).
+const AuthorTag = authorProfileUrl ? 'a' : 'div';
+const thumbnails = data.detailImages?.length ? data.detailImages : data.thumbnails || [];
+// Only video heroes can turn out to be portrait; the client script below measures
+// the loaded file and opts those pages out of the cover crop.
+const heroIsVideo = thumbnails.length > 0 && isVideoFile(thumbnails[0]);
+const showCloudCta = !data.includeOnDistributions || data.includeOnDistributions.includes('cloud');
+// Drives the hero CTA label, so a wrong answer here promises a free run on a
+// workflow that charges credits. The `API` tag alone was not enough: it is
+// applied by hand at publish time and 103 approved workflows that call partner
+// nodes carry no tag, so they advertised "Try free on Comfy Cloud".
+const isApiTemplate = isBillableWorkflow(data.tags, data.shareId, data.date);
+const cloudTemplateId = data.shareId || data.name;
+const downloadUrl = data.shareId
+  ? getWorkflowDownloadUrl(data.shareId, data.name)
+  : `/workflows/${data.name}.json`;
+
+const mediaTypeLabels: Record<string, string> = {
+  image: t('category.image', locale),
+  video: t('category.video', locale),
+  audio: t('category.audio', locale),
+  '3d': t('category.3d', locale),
+};
+---
+
+<article
+  class="template-detail-page bg-page min-h-screen text-content scroll-smooth"
+  data-template={data.name}
+  data-media-type={data.mediaType}
+  data-author={data.username || ''}
+>
+  <div class="max-w-400 mx-auto px-6 lg:px-[clamp(0.25rem,4vw,5rem)] pt-4 lg:pt-8 pb-32">
+    <Breadcrumbs locale={locale} title={data.title || data.name} class="mb-6 lg:mb-8" />
+
+    <div
+      class="flex flex-col lg:grid lg:grid-cols-[22.5rem_1fr] gap-8 lg:gap-16 w-full lg:items-start"
+    >
+      <aside
+        class="order-2 lg:order-1 lg:col-start-1 lg:row-start-1 lg:row-span-2 w-full lg:self-start lg:sticky lg:top-48"
+      >
+        <div class="flex flex-col gap-6">
+          <SidebarSection title="Workflow">
+            <div class="min-w-0">
+              <h1 class="text-base font-semibold text-content">{data.title || data.name}</h1>
+              {
+                data.description && (
+                  <div class="mt-2">
+                    <ExpandableText
+                      client:load
+                      paragraphs={[data.description]}
+                      textClass="text-sm text-hub-muted"
+                      collapsedMax={60}
+                      moreLabel={t('template.readMore', locale)}
+                      lessLabel={t('template.readLess', locale)}
+                    />
+                  </div>
+                )
+              }
+            </div>
+          </SidebarSection>
+
+          <div class="flex flex-col gap-3">
+            {
+              showCloudCta && (
+                <a
+                  href={getCloudCtaUrl(cloudTemplateId, 'hero')}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class={cn(
+                    buttonVariants({ variant: 'brand-solid', size: 'nav' }),
+                    'run-cloud-btn flex h-auto flex-col transition-opacity uppercase'
+                  )}
+                  data-template={data.name}
+                  data-share-id={data.shareId || undefined}
+                  data-author={data.username || ''}
+                  data-location="hero"
+                >
+                  <span class="ppformula-text-center-sm font-bold">
+                    {featureFlags.cloudFreeTier && !isApiTemplate
+                      ? t('cta.tryCloudFree', locale)
+                      : t('cta.tryCloud', locale)}
+                  </span>
+                </a>
+              )
+            }
+            <a
+              href={downloadUrl}
+              download
+              class={cn(
+                buttonVariants({ variant: 'brand-outline', size: 'nav' }),
+                'download-json-btn transition-colors uppercase'
+              )}
+              data-template={data.name}
+              data-author={data.username || ''}
+            >
+              <span class="ppformula-text-center-sm">{t('cta.downloadJson', locale)}</span>
+            </a>
+          </div>
+
+          {
+            data.tags && data.tags.length > 0 && (
+              <SidebarSection title={t('labels.categories', locale)}>
+                <CollapsibleBadgeList
+                  client:load
+                  moreLabel={t('badge.more', locale)}
+                  lessLabel={t('badge.less', locale)}
+                  items={[
+                    {
+                      label: mediaTypeLabels[data.mediaType],
+                      href: localizeUrl(`/workflows/category/${data.mediaType}/`, locale),
+                    },
+                    ...data.tags.map((tag: string) => ({
+                      label: tagDisplayName(tag),
+                      href: localizeUrl(`/workflows/tag/${tagSlug(tag)}/`, locale),
+                    })),
+                  ]}
+                />
+              </SidebarSection>
+            )
+          }
+
+          {
+            data.models && data.models.length > 0 && (
+              <SidebarSection title={t('labels.models', locale)}>
+                <CollapsibleBadgeList
+                  client:load
+                  moreLabel={t('badge.more', locale)}
+                  lessLabel={t('badge.less', locale)}
+                  items={data.models.map((model: string) => ({
+                    label: model,
+                    href: localizeUrl(`/workflows/model/${slugify(model)}/`, locale),
+                  }))}
+                />
+              </SidebarSection>
+            )
+          }
+
+          <SidebarSection title={t('labels.createdBy', locale)}>
+            <div class="flex flex-col gap-1">
+              <AuthorTag
+                href={authorProfileUrl ?? undefined}
+                class:list={[
+                  'flex items-center gap-3 w-fit text-content',
+                  authorProfileUrl && 'author-link',
+                ]}
+                data-astro-prefetch={authorProfileUrl ? '' : undefined}
+              >
+                <div class="author-link-avatar size-8 shrink-0 rounded-full overflow-hidden">
+                  {
+                    authorAvatarUrl && (
+                      <img
+                        src={authorAvatarUrl}
+                        alt={authorName}
+                        class="w-full h-full object-cover"
+                        loading="lazy"
+                        onerror="this.hidden=true;this.nextElementSibling.hidden=false;"
+                      />
+                    )
+                  }
+                  <div
+                    hidden={Boolean(authorAvatarUrl)}
+                    class="w-full h-full rounded-full bg-brand flex items-center justify-center text-xs font-bold text-page"
+                    aria-hidden="true"
+                  >
+                    {authorName.charAt(0).toUpperCase()}
+                  </div>
+                </div>
+                <span
+                  class:list={['font-semibold text-base', authorProfileUrl && 'author-link-name']}
+                >
+                  {authorName}
+                </span>
+              </AuthorTag>
+              {
+                data.date && (
+                  <span class="ml-11 text-xs text-content-secondary">
+                    {formatRelativeDate(data.date, locale)}
+                  </span>
+                )
+              }
+            </div>
+          </SidebarSection>
+        </div>
+      </aside>
+
+      {
+        thumbnails.length > 0 && (
+          <div
+            class="order-1 lg:order-2 lg:col-start-2 media-frame relative aspect-4/3 w-full max-w-full overflow-hidden rounded-lg"
+            data-portrait-aware={heroIsVideo ? '' : undefined}
+          >
+            <ThumbnailDisplay
+              thumbnails={thumbnails}
+              title={data.title || data.name}
+              variant={data.thumbnailVariant}
+              mediaSubtype={data.mediaSubtype}
+              class="absolute inset-0 h-full w-full"
+              loading="eager"
+              fetchpriority="high"
+              sizes="(min-width: 1024px) 65vw, 100vw"
+            />
+          </div>
+        )
+      }
+
+      {
+        data.extendedDescription && (
+          <section id="description" class="order-3 min-w-0 scroll-mt-8 lg:col-start-2">
+            <ExpandableText
+              client:load
+              paragraphs={data.extendedDescription
+                .split('\n\n')
+                .map((p: string) => p.trim())
+                .filter(Boolean)}
+              moreLabel={t('template.readMore', locale)}
+              lessLabel={t('template.readLess', locale)}
+            />
+          </section>
+        )
+      }
+
+      <div class="order-4 min-w-0 lg:col-start-2">
+        <ApiPayloadSection
+          locale={locale}
+          templateName={data.name}
+          templateTitle={data.title || data.name}
+          downloadUrl={downloadUrl}
+        />
+      </div>
+    </div>
+
+    {
+      data.faqItems && data.faqItems.length > 0 && (
+        <div class="mt-16 flex flex-col gap-12 lg:mt-24 lg:col-span-2 lg:flex-row lg:gap-16">
+          <div class="lg:sticky lg:top-52 lg:h-fit lg:w-md lg:shrink-0">
+            <p class={eyebrow}>{t('useCase.faqShort', locale)}</p>
+            <h2 class="mt-3 font-display text-3xl font-light leading-[1.1] tracking-[-0.03em] text-content sm:text-4xl lg:text-5xl">
+              {t('template.faq', locale)}
+            </h2>
+          </div>
+          <div class="flex-1">
+            <FaqAccordion client:visible items={data.faqItems} />
+          </div>
+        </div>
+      )
+    }
+
+    {/* View All Workflows — injected by the route page */}
+    <slot name="related" />
+  </div>
+</article>
+
+<script is:inline define:vars={{ templateName: data.name }}>
+  // Run on Cloud button — Vercel analytics
+  document.querySelectorAll('.run-cloud-btn').forEach((link) => {
+    link.addEventListener('click', () => {
+      const loc = link.getAttribute('data-location') || 'hero';
+      if (window.va) {
+        window.va('event', { name: 'cta_click', template: templateName, location: loc });
+      }
+    });
+  });
+
+  // Download JSON button — Vercel analytics
+  document.querySelectorAll('.download-json-btn').forEach((link) => {
+    link.addEventListener('click', () => {
+      if (window.va) {
+        window.va('event', { name: 'download_json', template: templateName });
+      }
+    });
+  });
+
+  // Share button
+  const shareBtn = document.getElementById('share-workflow-btn');
+  if (shareBtn) {
+    shareBtn.addEventListener('click', function () {
+      const url = window.location.href;
+
+      function showCopied() {
+        const textNode = shareBtn.lastChild;
+        if (textNode) {
+          const original = textNode.textContent;
+          textNode.textContent = ' Link copied!';
+          setTimeout(function () {
+            textNode.textContent = original;
+          }, 2000);
+        }
+      }
+
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard
+          .writeText(url)
+          .then(showCopied)
+          .catch(function () {
+            fallbackCopy(url);
+          });
+      } else {
+        fallbackCopy(url);
+      }
+
+      function fallbackCopy(text) {
+        const textarea = document.createElement('textarea');
+        textarea.value = text;
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        document.body.appendChild(textarea);
+        textarea.focus();
+        textarea.select();
+        try {
+          document.execCommand('copy');
+          showCopied();
+        } catch {
+          // silent fail
+        }
+        document.body.removeChild(textarea);
+      }
+    });
+  }
+</script>
+
+<style>
+  .media-frame :global(.video-thumb),
+  .media-frame :global(.video-fallback-wrapper) {
+    width: 100%;
+    height: 100%;
+  }
+  .media-frame :global(img),
+  .media-frame :global(video) {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  /* Portrait videos only: a 4:3 cover crop would discard most of a 9:16 frame,
+     so the sharp video is contained over a blurred ambient copy of itself.
+     Landscape and square videos keep the cover crop above. */
+  .media-frame[data-portrait] :global(video:not(.video-backdrop)) {
+    position: relative;
+    z-index: 1;
+    object-fit: contain;
+  }
+  .media-frame[data-portrait] :global(.video-backdrop) {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 0;
+    object-fit: cover;
+    filter: blur(48px) brightness(0.55);
+    transform: scale(1.2);
+  }
+  @media (max-width: 1023px) {
+    .media-frame[data-portrait] {
+      aspect-ratio: auto;
+    }
+    .media-frame[data-portrait] :global(.video-thumb) {
+      position: static;
+      height: auto;
+    }
+    .media-frame[data-portrait] :global(video:not(.video-backdrop)) {
+      height: auto;
+      max-height: min(70vh, 42rem);
+      margin-inline: auto;
+    }
+    .media-frame[data-portrait] :global(.video-backdrop) {
+      display: none;
+    }
+  }
+</style>
+
+<script>
+  // The hub index carries no video dimensions, so portrait heroes can only be
+  // identified once metadata loads. Landscape and square videos are left alone.
+  document.querySelectorAll<HTMLElement>('.media-frame[data-portrait-aware]').forEach((frame) => {
+    const video = frame.querySelector<HTMLVideoElement>('video:not(.video-backdrop)');
+    if (!video) return;
+
+    function applyIfPortrait() {
+      if (!video!.videoWidth || video!.videoHeight <= video!.videoWidth) return;
+      frame.setAttribute('data-portrait', '');
+
+      const backdrop = document.createElement('video');
+      backdrop.src = video!.currentSrc || video!.src;
+      backdrop.className = 'video-backdrop';
+      backdrop.muted = true;
+      backdrop.loop = true;
+      backdrop.autoplay = true;
+      backdrop.playsInline = true;
+      backdrop.setAttribute('aria-hidden', 'true');
+      backdrop.tabIndex = -1;
+      video!.parentElement?.prepend(backdrop);
+
+      // A backdrop that cannot play is dropped, but the foreground is still a
+      // portrait video, so `contain` remains the right treatment for it.
+      const dropBackdrop = () => backdrop.remove();
+
+      // If the foreground fails, ThumbnailDisplay swaps in its fallback image.
+      // The ambient copy would otherwise keep playing behind it, and
+      // `data-portrait` also restyles the frame and `.video-thumb` on mobile, so
+      // the whole portrait treatment has to come off, not just the backdrop.
+      const revertPortrait = () => {
+        backdrop.remove();
+        frame.removeAttribute('data-portrait');
+      };
+
+      video!.addEventListener('error', revertPortrait, { once: true });
+      backdrop.addEventListener('error', dropBackdrop, { once: true });
+      void backdrop.play().catch(dropBackdrop);
+    }
+
+    if (video.readyState >= 1) applyIfPortrait();
+    else video.addEventListener('loadedmetadata', applyIfPortrait, { once: true });
+  });
+</script>

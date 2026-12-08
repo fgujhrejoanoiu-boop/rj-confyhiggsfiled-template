@@ -1,0 +1,273 @@
+---
+/**
+ * Workflow detail page — pre-rendered at build time.
+ * URL: /workflows/{name}-{share_id}/
+ *
+ * Legacy URLs without a share_id 301-redirect to the canonical format.
+ * Data source: listWorkflowIndex(), falling back to the content collection.
+ */
+import BaseLayout from '../../layouts/BaseLayout.astro';
+import { detailHeroPreload } from '../../lib/hub-media';
+import HubNavbar from '../../components/hub/HubNavbar.astro';
+import SiteFooter from '../../components/hub/SiteFooter.astro';
+import TemplateDetailPage from '../../components/template-detail/TemplateDetailPage.astro';
+import WorkflowGrid from '../../components/hub/WorkflowGrid.vue';
+import { DEFAULT_LOCALE, type Locale } from '../../i18n/config';
+import { indexableAlternateLocales } from '../../lib/i18n/resolver';
+import { getTemplatesForLocale } from '../../lib/templates';
+import { absoluteUrl } from '../../config/site';
+import {
+  listWorkflowIndex,
+  listRelatedWorkflows,
+  byUsageDesc,
+  type HubWorkflowTemplateEntry,
+  type SerializedTemplate,
+} from '../../lib/hub-api';
+import { workflowOgUrl } from '../../lib/og-url';
+import {
+  buildFaqJsonLd,
+  serializeJsonLdForScript,
+  buildWorkflowBreadcrumb,
+  buildSoftwareApplicationJsonLd,
+  buildWorkflowGraphJsonLd,
+} from '../../lib/structured-data';
+import { getWorkflowEntityGraph } from '../../data/workflow-entity-graphs';
+import { buildToolbarLabels } from '../../lib/toolbar';
+
+import { localizeUrl } from '../../i18n/utils';
+import { t } from '../../i18n/ui';
+
+export async function getStaticPaths() {
+  let entries: HubWorkflowTemplateEntry[] = [];
+  try {
+    entries = await listWorkflowIndex();
+  } catch {
+    const templates = await getTemplatesForLocale(DEFAULT_LOCALE);
+    return templates
+      .filter((tmpl) => Boolean(tmpl.data.name))
+      .map((tmpl) => ({
+        params: { slug: tmpl.data.name },
+        props: { entry: null, legacySlug: tmpl.data.name, legacyShareId: null },
+      }));
+  }
+
+  const paths = [];
+
+  for (const entry of entries) {
+    const shareId = entry.shareId || '';
+    const name = entry.name || shareId;
+    if (!name) continue;
+
+    if (shareId) {
+      paths.push({
+        params: { slug: `${name}-${shareId}` },
+        props: { entry, legacySlug: null, legacyShareId: null },
+      });
+      // Legacy /workflows/{name}/ redirects to the canonical slug. Also covers
+      // UGC where name == shareId (card links point at /workflows/{name}/).
+      paths.push({
+        params: { slug: name },
+        props: { entry: null, legacySlug: name, legacyShareId: shareId },
+      });
+    } else {
+      // No shareId — render directly, no redirect needed.
+      paths.push({
+        params: { slug: name },
+        props: { entry, legacySlug: null, legacyShareId: null },
+      });
+    }
+  }
+
+  return paths;
+}
+
+interface Props {
+  entry: HubWorkflowTemplateEntry | null;
+  legacySlug: string | null;
+  legacyShareId: string | null;
+}
+
+const { entry, legacySlug, legacyShareId } = Astro.props;
+
+if (!entry && legacySlug) {
+  if (legacyShareId) {
+    return Astro.redirect(`/workflows/${legacySlug}-${legacyShareId}/`, 301);
+  }
+  return Astro.redirect('/workflows/');
+}
+
+if (!entry) {
+  return Astro.redirect('/workflows/');
+}
+
+const locale = DEFAULT_LOCALE;
+const data = {
+  name: entry.name,
+  shareId: entry.shareId || '',
+  title: entry.title || entry.name,
+  description: entry.description || '',
+  mediaType: entry.mediaType || 'image',
+  mediaSubtype: entry.mediaSubtype,
+  thumbnailVariant: entry.thumbnailVariant,
+  thumbnails: [entry.thumbnailUrl, entry.thumbnailComparisonUrl].filter(Boolean) as string[],
+  tags: entry.tags || [],
+  models: entry.models || [],
+  username: entry.profile?.username || entry.username || '',
+  date: entry.date || '',
+  tutorialUrl: entry.tutorialUrl,
+  extendedDescription: entry.extendedDescription || '',
+  metaDescription: entry.metaDescription || entry.description || '',
+  howToUse: entry.howToUse || [],
+  suggestedUseCases: entry.suggestedUseCases || [],
+  faqItems: entry.faqItems || [],
+  contentTemplate: entry.contentTemplate,
+};
+
+const title = `${data.title} - ComfyUI Workflow`;
+// Guard against a dangling hyphen for shareless workflows (no `-shareId` suffix).
+const urlSlug = data.shareId ? `${data.name}-${data.shareId}` : data.name;
+const canonicalUrl = absoluteUrl(`/workflows/${urlSlug}/`);
+// Reciprocal hreflang: advertise only the locales for which this workflow is
+// indexable (empty while gated → x-default→English only), matching the localized
+// detail route so the cluster never points at a noindexed alternate.
+const hreflangLocales = data.shareId
+  ? ([DEFAULT_LOCALE, ...indexableAlternateLocales(data.shareId)] as Locale[])
+  : ([DEFAULT_LOCALE] as Locale[]);
+
+const thumbnails = data.thumbnails;
+const primaryThumbnail = thumbnails[0] || null;
+const heroPreload = detailHeroPreload(thumbnails, data.mediaSubtype, data.thumbnailVariant);
+const ogImage = workflowOgUrl(
+  data.title || data.name,
+  primaryThumbnail ? primaryThumbnail : undefined,
+  data.username || undefined
+);
+
+const structuredData = {
+  '@context': 'https://schema.org',
+  '@type': 'TechArticle',
+  headline: data.title,
+  description: data.description,
+  image: primaryThumbnail || undefined,
+  datePublished: data.date,
+  inLanguage: 'en',
+};
+
+const faqStructuredData = buildFaqJsonLd(data.faqItems);
+
+const breadcrumbStructuredData = buildWorkflowBreadcrumb(locale, {
+  name: data.title,
+  item: canonicalUrl,
+});
+
+const softwareAppStructuredData = buildSoftwareApplicationJsonLd({
+  name: data.title,
+  description: data.metaDescription || data.description,
+});
+
+// Client-approved schema replacement: templates with a curated entity graph
+// (see workflow-entity-graphs.ts) get a single linked @graph — WebSite,
+// Organization, ComfyUI, WebPage, workflow, DefinedTerm/DefinedTermSet, FAQ,
+// and breadcrumb — in place of the four separate scripts above. Every other
+// template (no curated data yet) keeps the scripts above unchanged.
+const entityGraph = getWorkflowEntityGraph(data.name);
+const workflowGraphStructuredData = entityGraph
+  ? buildWorkflowGraphJsonLd({
+      canonicalUrl,
+      title: data.title,
+      pageHeadline: title,
+      description: data.description,
+      image: primaryThumbnail || undefined,
+      datePublished: data.date,
+      inLanguage: 'en',
+      breadcrumbItems: breadcrumbStructuredData.itemListElement.map(({ name, item }) => ({
+        name,
+        item,
+      })),
+      faqItems: data.faqItems,
+      entityGraph,
+    })
+  : null;
+
+const relatedTemplates: SerializedTemplate[] = await listRelatedWorkflows(data.name);
+// Embed only the top-30 by usage for instant paint; the grid lazy-loads the full
+// catalog from grid.json (see WorkflowGrid `lazyFull`) so the page HTML stays small.
+const relatedPreview = [...relatedTemplates].sort(byUsageDesc).slice(0, 30);
+const toolbarLabels = buildToolbarLabels(locale);
+---
+
+<BaseLayout
+  title={title}
+  description={data.metaDescription || data.description}
+  canonicalUrl={canonicalUrl}
+  ogImage={ogImage}
+  ogType="article"
+  structuredData={workflowGraphStructuredData ?? structuredData}
+  hreflangBasePath={`/workflows/${urlSlug}/`}
+  hreflangLocales={hreflangLocales}
+  theme="dark"
+  hideDefaultFooter
+>
+  {
+    heroPreload && (
+      <link slot="head" rel="preload" as="image" href={heroPreload} fetchpriority="high" />
+    )
+  }
+
+  <HubNavbar />
+  <TemplateDetailPage template={{ data }} locale={locale}>
+    {
+      relatedTemplates.length > 0 && (
+        <section slot="related" class="mt-16 lg:mt-24">
+          <a
+            href={localizeUrl('/workflows/', locale)}
+            class="inline-block text-2xl lg:text-3xl font-semibold text-content hover:opacity-80 transition-opacity mb-6 lg:mb-8"
+          >
+            {t('template.viewAllWorkflows', locale)}
+          </a>
+          <WorkflowGrid
+            client:visible
+            templates={relatedPreview}
+            lazyFull
+            excludeName={data.name}
+            locale={locale}
+            toolbarLabels={toolbarLabels}
+            gridClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-3"
+          />
+        </section>
+      )
+    }
+  </TemplateDetailPage>
+
+  {
+    !entityGraph && faqStructuredData && (
+      <script
+        is:inline
+        type="application/ld+json"
+        set:html={serializeJsonLdForScript(faqStructuredData)}
+      />
+    )
+  }
+  {
+    !entityGraph && (
+      <script
+        is:inline
+        type="application/ld+json"
+        set:html={serializeJsonLdForScript(softwareAppStructuredData)}
+      />
+    )
+  }
+  {
+    !entityGraph && (
+      <script
+        is:inline
+        type="application/ld+json"
+        set:html={serializeJsonLdForScript(breadcrumbStructuredData)}
+      />
+    )
+  }
+
+  <Fragment slot="footer">
+    <SiteFooter />
+  </Fragment>
+</BaseLayout>

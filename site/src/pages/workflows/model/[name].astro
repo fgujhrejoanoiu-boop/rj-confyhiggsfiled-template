@@ -1,0 +1,275 @@
+---
+import BaseLayout from '../../../layouts/BaseLayout.astro';
+import HubNavbar from '../../../components/hub/HubNavbar.astro';
+import SiteFooter from '../../../components/hub/SiteFooter.astro';
+import WorkflowGrid from '../../../components/hub/WorkflowGrid.vue';
+import Breadcrumbs from '../../../components/template-detail/Breadcrumbs.astro';
+import LandingPageBody from '../../../components/workflow-pages/LandingPageBody.astro';
+import LandingHero from '../../../components/workflow-pages/LandingHero.astro';
+import RelatedRail from '../../../components/workflow-pages/sections/RelatedRail.astro';
+import ClosingCta from '../../../components/workflow-pages/ClosingCta.astro';
+import { inner, eyebrow, heading } from '../../../components/workflow-pages/landing-styles';
+import { getLocaleFromPath, localizeUrl } from '../../../i18n/utils';
+import { t } from '../../../i18n/ui';
+import { heroTemplateFor } from '../../../lib/media-utils';
+import { resolveTemplateLogos } from '../../../lib/model-logos';
+import { absoluteUrl } from '../../../config/site';
+import { modelPath, modelsIndexPath, useCasePath } from '../../../lib/routes';
+import { getCloudCtaUrl, getCloudLandingUrl, getPricingUrl } from '../../../lib/urls';
+import { buildToolbarLabels } from '../../../lib/toolbar';
+import { loadModelContent } from '../../../lib/workflow-pages/content-loaders';
+import { useCasesFeaturingModel } from '../../../lib/workflow-pages/use-case-resolver';
+import { DEFAULT_LOCALE } from '../../../i18n/config';
+import { INDEXABLE_LOCALES } from '../../../lib/i18n/locales';
+import { alternatesFor } from '../../../lib/i18n/listing-indexing';
+import { buildModelPageMeta, isModelPageIndexable } from '../../../lib/workflow-pages/seo-page';
+import {
+  loadCatalog,
+  loadFallbackPool,
+  loadModelGroups,
+} from '../../../lib/workflow-pages/model-route-cache';
+import { buildTemplateItemListEntries } from '../../../lib/workflow-pages/item-list';
+import { resolveRailImages } from '../../../lib/workflow-pages/card-images';
+import {
+  buildCollectionPageJsonLd,
+  buildWorkflowBreadcrumb,
+  buildFaqJsonLd,
+  buildHowToJsonLd,
+  buildSoftwareApplicationJsonLd,
+  serializeJsonLdForScript,
+} from '../../../lib/structured-data';
+
+/**
+ * On-demand rendered so a variant slug can 301 to its family page.
+ *
+ * This used to prerender canonical slugs only and leave variants to the
+ * `redirects` map in astro.config.mjs. That map cannot work: the Vercel adapter
+ * builds each rule's `source` from parsed route segments, and a trailing slash
+ * is not a segment, so both `/workflows/model/wan2-5` and `.../wan2-5/` collapse
+ * to one slashless rule — while the platform canonicalises every incoming
+ * request to the slashed form first. The rule never matched a real request and
+ * every variant 404'd (wan2-5, wan2-2, flux-2), which the locale route did not,
+ * because it resolves variants in code. This is that same mechanism, the only
+ * one proven to work in production.
+ *
+ * The build-time guards that lived in `getStaticPaths` (brand safety, orphaned
+ * content, duplicate slugs) moved to astro.config.mjs, which derives the same
+ * groups and still fails the build.
+ */
+export const prerender = false;
+
+const { name } = Astro.params;
+
+// `name` always binds on this route, but its type is optional; treating a missing
+// one as a miss keeps the lookup below free of a non-null assertion.
+if (!name || Astro.url.pathname.endsWith('.json') || Astro.url.pathname.endsWith('.json/')) {
+  return new Response(null, { status: 404, statusText: 'Not Found' });
+}
+
+const groups = await loadModelGroups();
+const group =
+  groups.find((candidate) => candidate.slug === name) ??
+  groups.find((candidate) => candidate.redirectFrom.includes(name));
+
+if (!group) {
+  return new Response(null, { status: 404, statusText: 'Not Found' });
+}
+
+// A variant slug 301s to its family's canonical URL, matching the locale route.
+if (group.slug !== name) {
+  return Astro.redirect(modelPath(group.slug), 301);
+}
+
+const relatedUseCaseDefs = useCasesFeaturingModel(group.slug, await loadCatalog());
+const fallbackPool = await loadFallbackPool();
+const locale = getLocaleFromPath(Astro.url.pathname);
+
+const { label, templates, keywords } = group;
+const content = await loadModelContent(group.slug);
+const basePath = modelPath(group.slug);
+const canonicalUrl = absoluteUrl(localizeUrl(basePath, locale));
+
+const { hasQualityContent, h1, title, description, subheading } = buildModelPageMeta({
+  group,
+  content,
+  locale,
+  templateCount: templates.length,
+});
+const qualityContent = hasQualityContent ? content : null;
+
+const noindex = !isModelPageIndexable(group, templates.length, content);
+// This English page is always locale-indexable itself; the only reason to
+// withhold its alternates is its own noindex, same reconciliation the
+// localized sibling page uses. hreflangLocalized={true} previously advertised
+// BaseLayout's full-LANGUAGES default, which includes "it" (unbuilt, 404s).
+const hreflangLocales = alternatesFor(
+  {
+    indexable: true,
+    canonicalPath: basePath,
+    noindex: false,
+    hreflangLocales: [DEFAULT_LOCALE, ...INDEXABLE_LOCALES],
+  },
+  noindex
+);
+
+const leadShareId = templates.find((template) => template.shareId)?.shareId;
+const modelCtaUrl = (placement: string) =>
+  leadShareId
+    ? getCloudCtaUrl(leadShareId, `model_${group.slug}_${placement}`)
+    : getCloudLandingUrl(`model_${group.slug}_${placement}`);
+const heroCtaUrl = modelCtaUrl('hero');
+const footerCtaUrl = modelCtaUrl('footer');
+
+const modelsUrl = absoluteUrl(modelsIndexPath(locale));
+const breadcrumbTrail = [{ label: t('labels.models', locale), href: modelsIndexPath(locale) }];
+
+const structuredData = buildCollectionPageJsonLd({
+  name: h1,
+  description,
+  url: canonicalUrl,
+  items: noindex ? undefined : buildTemplateItemListEntries(templates, locale),
+});
+const breadcrumbStructuredData = buildWorkflowBreadcrumb(locale, { name: h1 }, [
+  {
+    name: t('breadcrumb.workflows', locale),
+    item: absoluteUrl(localizeUrl('/workflows/', locale)),
+  },
+  { name: t('labels.models', locale), item: modelsUrl },
+]);
+const faqStructuredData = qualityContent ? buildFaqJsonLd(qualityContent.faqItems) : null;
+
+const howToStructuredData = qualityContent
+  ? buildHowToJsonLd({
+      name: `How to use ${label} ComfyUI workflows`,
+      steps: qualityContent.howToUse,
+      description: subheading,
+    })
+  : null;
+const softwareAppStructuredData = qualityContent
+  ? buildSoftwareApplicationJsonLd({
+      name: h1,
+      description,
+      featureList: qualityContent.modelSpec?.highlights.map((highlight) => highlight.title),
+    })
+  : null;
+
+const jsonLdBlocks = [
+  breadcrumbStructuredData,
+  faqStructuredData,
+  howToStructuredData,
+  softwareAppStructuredData,
+].filter(Boolean);
+
+// The template whose still becomes the hero image — reserved so no section reuses it.
+const heroTemplateName = heroTemplateFor(group.templates)?.name;
+
+// "Keep exploring" cards: use-cases featuring this model family, each borrowing a
+// still from this page's own grid (hero excluded, never repeating).
+const modelBadges = resolveTemplateLogos({ models: group.modelNames });
+const relatedCardData = relatedUseCaseDefs.slice(0, 5).map((useCaseDef) => ({
+  title: useCaseDef.h1,
+  eyebrow: t('template.useCases', locale),
+  href: localizeUrl(useCasePath(useCaseDef.slug), locale),
+  logos: modelBadges,
+}));
+const relatedCards = resolveRailImages(relatedCardData, group.templates, {
+  excludeName: heroTemplateName,
+});
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  canonicalUrl={canonicalUrl}
+  ogImage="/brand/og-default-v3.png"
+  structuredData={structuredData}
+  locale={locale}
+  hreflangBasePath={basePath}
+  hreflangLocales={hreflangLocales}
+  theme="dark"
+  noindex={noindex}
+  hideDefaultFooter
+>
+  <HubNavbar />
+
+  <article class="bg-page min-h-screen text-content scroll-smooth hyphens-none wrap-normal">
+    <div class:list={[inner, 'pt-4 lg:pt-6']}>
+      <Breadcrumbs locale={locale} title={h1} trail={breadcrumbTrail} />
+    </div>
+    <LandingHero
+      eyebrow={t('model.heroEyebrow', locale)}
+      title={h1}
+      description={subheading}
+      meta={`${group.templates.length} ${t(group.templates.length === 1 ? 'useCase.workflowsCountOne' : 'useCase.workflowsCount', locale)}`}
+      primaryCta={{ label: t('cta.tryCloud', locale), href: heroCtaUrl }}
+      secondaryCta={{ label: t('template.viewAllWorkflows', locale), href: '#workflows' }}
+      analytics={{ location: `model_${group.slug}_hero`, template: leadShareId }}
+      templates={group.templates}
+      locale={locale}
+    />
+
+    <section id="workflows" class="scroll-mt-8 bg-page pt-16 pb-10 lg:pt-24 lg:pb-12">
+      <div class={inner}>
+        <p class={eyebrow}>{t('template.theWorkflows', locale)}</p>
+        <h2 class={`${heading} mb-8 lg:mb-10`}>{`${templates.length} ${h1}`}</h2>
+        <WorkflowGrid
+          client:load
+          templates={templates}
+          locale={locale}
+          toolbarLabels={buildToolbarLabels(locale)}
+          gridClass="grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+        />
+      </div>
+    </section>
+
+    {
+      qualityContent && (
+        <LandingPageBody
+          locale={locale}
+          kind="model"
+          keyword={keywords.primary}
+          intro={qualityContent.extendedDescription}
+          modelSpec={qualityContent.modelSpec}
+          specName={label}
+          capabilitiesIntro={qualityContent.capabilitiesIntro}
+          whyComfy={qualityContent.whyComfy}
+          applicationsIntro={qualityContent.applicationsIntro}
+          suggestedUseCases={qualityContent.suggestedUseCases}
+          faqItems={qualityContent.faqItems}
+          templates={group.templates}
+          catalog={fallbackPool}
+          reservedTemplates={heroTemplateName ? [heroTemplateName] : []}
+          ctaLabel={t('useCase.tryWorkflow', locale)}
+          ctaHref={(tpl) =>
+            tpl.shareId
+              ? getCloudCtaUrl(tpl.shareId, `model_${group.slug}_capability`)
+              : getCloudLandingUrl(`model_${group.slug}_capability`)
+          }
+          banner={{
+            title: t('useCase.bannerTitle', locale),
+            body: t('useCase.bannerBody', locale),
+            kicker: t('useCase.bannerKicker', locale),
+            cta: {
+              label: t('useCase.bannerCta', locale),
+              href: getPricingUrl(`model_${group.slug}_banner`),
+            },
+          }}
+        />
+      )
+    }
+
+    {relatedCards.length > 0 && <RelatedRail locale={locale} cards={relatedCards} />}
+
+    {hasQualityContent && <ClosingCta locale={locale} href={footerCtaUrl} />}
+  </article>
+
+  {
+    jsonLdBlocks.map((data) => (
+      <script is:inline type="application/ld+json" set:html={serializeJsonLdForScript(data)} />
+    ))
+  }
+
+  <Fragment slot="footer">
+    <SiteFooter />
+  </Fragment>
+</BaseLayout>
